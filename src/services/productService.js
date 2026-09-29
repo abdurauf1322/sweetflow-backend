@@ -366,7 +366,7 @@ const productService = {
   },
 
   async getPurchaseHistory() {
-    return prisma.purchaseHistory.findMany({
+    const history = await prisma.purchaseHistory.findMany({
       include: {
         product: {
           select: { name: true }
@@ -376,6 +376,20 @@ const productService = {
         createdAt: 'desc'
       }
     });
+
+    const cleanName = (name) => {
+      if (!name) return 'Noma\'lum';
+      if (name.includes('_deleted_')) return name.split('_deleted_')[0];
+      return name;
+    };
+
+    history.forEach(item => {
+      if (item.product && item.product.name) {
+        item.product.name = cleanName(item.product.name);
+      }
+    });
+
+    return history;
   },
 };
 

@@ -178,6 +178,28 @@ const reportService = {
     });
     const totalDebt = Number(totalDebtAggregate._sum.currentDebt || 0);
 
+    const cleanName = (name) => {
+      if (!name) return 'Noma\'lum';
+      if (name.includes('_deleted_')) return name.split('_deleted_')[0];
+      return name;
+    };
+
+    // Clean up names in orders
+    orders.forEach(order => {
+      if (order.store && order.store.name) order.store.name = cleanName(order.store.name);
+      if (order.store && order.store.phone) order.store.phone = cleanName(order.store.phone);
+      order.items.forEach(item => {
+        if (item.product && item.product.name) item.product.name = cleanName(item.product.name);
+        if (item.product && item.product.category && item.product.category.name) item.product.category.name = cleanName(item.product.category.name);
+      });
+    });
+
+    // Clean up names in purchaseHistoryList
+    purchaseHistoryList.forEach(ph => {
+      if (ph.product && ph.product.name) ph.product.name = cleanName(ph.product.name);
+      if (ph.product && ph.product.category && ph.product.category.name) ph.product.category.name = cleanName(ph.product.category.name);
+    });
+
     let totalBoxesSold = 0;
     let totalPiecesSold = 0;
     let totalCOGS = 0;
@@ -191,7 +213,7 @@ const reportService = {
 
       // Calculate store stats
       const storeId = order.storeId;
-      const storeName = order.store?.name || 'Noma\'lum';
+      const storeName = cleanName(order.store?.name);
       const storeOwner = order.store?.ownerName || 'Noma\'lum';
       const storeDebt = Number(order.store?.currentDebt || 0);
 
@@ -225,7 +247,7 @@ const reportService = {
 
       for (const item of order.items) {
         const productId = item.productId;
-        const productName = item.product?.name || 'Noma\'lum';
+        const productName = cleanName(item.product?.name);
         const quantity = item.quantity;
         const totalPrice = Number(item.totalPrice);
 
