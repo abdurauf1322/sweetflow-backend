@@ -45,6 +45,7 @@ model Product {
   imageUrl            String?           @map("image_url")
 
   orderItems          SupplyOrderItem[]
+  returnItems         OrderReturnItem[]
   purchaseHistory     PurchaseHistory[]
 
   @@map("products")
@@ -65,6 +66,7 @@ model Store {
   createdAt      DateTime         @default(now()) @map("created_at")
   updatedAt      DateTime         @updatedAt @map("updated_at")
   supplyOrders   SupplyOrder[]
+  orderReturns   OrderReturn[]
   payments       PaymentHistory[]
 
   @@map("stores")
@@ -86,6 +88,7 @@ model SupplyOrder {
   createdAt      DateTime          @default(now()) @map("created_at")
   updatedAt      DateTime          @updatedAt @map("updated_at")
   items          SupplyOrderItem[]
+  returns        OrderReturn[]
   createdById    String?           @map("created_by_id")
   createdBy      User?             @relation(fields: [createdById], references: [id])
 
@@ -98,11 +101,13 @@ model SupplyOrderItem {
   supplyOrder   SupplyOrder @relation(fields: [supplyOrderId], references: [id], onDelete: Cascade)
   productId     String      @map("product_id")
   product       Product     @relation(fields: [productId], references: [id])
-  quantity      Int         // Number of units (boxes or pieces) ordered
-  unitType      String      @default("PIECE") @map("unit_type") // PIECE, BOX
-  price         Decimal     // Price per unit at the time of order (unitPrice or boxPrice)
-  totalPrice    Decimal     @map("total_price")
-  createdAt     DateTime    @default(now()) @map("created_at")
+  quantity         Int         // Number of units (boxes or pieces) ordered
+  returnedQuantity Int         @default(0) @map("returned_quantity")
+  unitType         String      @default("PIECE") @map("unit_type") // PIECE, BOX
+  price            Decimal     // Price per unit at the time of order (unitPrice or boxPrice)
+  totalPrice       Decimal     @map("total_price")
+  returns          OrderReturnItem[]
+  createdAt        DateTime    @default(now()) @map("created_at")
   updatedAt     DateTime    @updatedAt @map("updated_at")
 
   @@map("supply_order_items")
@@ -130,7 +135,8 @@ model User {
   role      String   @default("SELLER")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
-  orders    SupplyOrder[]
+  orders       SupplyOrder[]
+  orderReturns OrderReturn[]
 
   @@map("users")
 }
@@ -201,4 +207,40 @@ model SupplierPayment {
   createdAt     DateTime  @default(now()) @map("created_at")
 
   @@map("supplier_payments")
+}
+
+model OrderReturn {
+  id            String            @id @default(uuid())
+  supplyOrderId String            @map("supply_order_id")
+  supplyOrder   SupplyOrder       @relation(fields: [supplyOrderId], references: [id], onDelete: Cascade)
+  storeId       String            @map("store_id")
+  store         Store             @relation(fields: [storeId], references: [id])
+  totalAmount   Decimal           @map("total_amount")
+  debtReduced   Decimal           @default(0) @map("debt_reduced")
+  cashRefunded  Decimal           @default(0) @map("cash_refunded")
+  reason        String?
+  createdById   String?           @map("created_by_id")
+  createdBy     User?             @relation(fields: [createdById], references: [id])
+  items         OrderReturnItem[]
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+
+  @@map("order_returns")
+}
+
+model OrderReturnItem {
+  id                String          @id @default(uuid())
+  orderReturnId     String          @map("order_return_id")
+  orderReturn       OrderReturn     @relation(fields: [orderReturnId], references: [id], onDelete: Cascade)
+  supplyOrderItemId String          @map("supply_order_item_id")
+  supplyOrderItem   SupplyOrderItem @relation(fields: [supplyOrderItemId], references: [id])
+  productId         String          @map("product_id")
+  product           Product         @relation(fields: [productId], references: [id])
+  quantity          Int
+  unitType          String          @map("unit_type")
+  unitPrice         Decimal         @map("unit_price")
+  totalPrice        Decimal         @map("total_price")
+  createdAt         DateTime        @default(now()) @map("created_at")
+
+  @@map("order_return_items")
 }

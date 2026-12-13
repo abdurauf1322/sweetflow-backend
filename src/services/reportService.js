@@ -4,7 +4,7 @@ const AppError = require('../utils/AppError');
 const reportService = {
   async getSalesReport(period) {
     const getTashkentDate = () => {
-      return new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Tashkent"}));
+      return new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tashkent" }));
     };
 
     let startDate = getTashkentDate();
@@ -15,7 +15,7 @@ const reportService = {
       const y1 = startDt.getFullYear();
       const m1 = startDt.getMonth();
       const d1 = startDt.getDate();
-      
+
       const y2 = endDt.getFullYear();
       const m2 = endDt.getMonth();
       const d2 = endDt.getDate();
@@ -143,8 +143,7 @@ const reportService = {
           gte: startDate,
           lte: endDate,
         },
-        amount: { gt: 0 },
-        type: { in: ['ORDER_PAYMENT', 'DEBT_PAYMENT'] }
+        type: { in: ['ORDER_PAYMENT', 'DEBT_PAYMENT', 'RETURN_REFUND'] }
       },
       include: {
         store: true
@@ -157,7 +156,7 @@ const reportService = {
     const debtPayments = paymentHistories.filter(p => {
       if (p.type !== 'DEBT_PAYMENT') return false;
       if (p.paymentMethod === 'DISCOUNT') return false;
-      
+
       const note = p.note ? p.note.toLowerCase() : '';
       if (note.includes('chegirma') || note.includes('qarzdan kechish') || note.includes('qarzdankechish')) {
         return false;
@@ -233,7 +232,7 @@ const reportService = {
       // Calculate seller stats
       const sellerId = order.createdById || 'unknown';
       const sellerName = order.createdBy?.name || order.createdBy?.username || 'Admin';
-      
+
       if (!sellerStats[sellerId]) {
         sellerStats[sellerId] = {
           id: sellerId,
@@ -248,8 +247,13 @@ const reportService = {
       for (const item of order.items) {
         const productId = item.productId;
         const productName = cleanName(item.product?.name);
-        const quantity = item.quantity;
-        const totalPrice = Number(item.totalPrice);
+        const origQuantity = Number(item.quantity || 0);
+        const returnedQty = Number(item.returnedQuantity || 0);
+        const quantity = Math.max(0, origQuantity - returnedQty);
+        if (quantity <= 0) continue;
+
+        const itemRatio = origQuantity > 0 ? quantity / origQuantity : 0;
+        const totalPrice = Math.round(Number(item.totalPrice || 0) * itemRatio);
 
         let pieces = quantity;
         let itemCost = 0;
@@ -285,8 +289,8 @@ const reportService = {
           productStats[productId].piecesSold += quantity;
         }
         productStats[productId].totalSalesValue += totalPrice;
-        productStats[productId].totalCost      += itemCost;
-        productStats[productId].netProfit      += (totalPrice - itemCost);
+        productStats[productId].totalCost += itemCost;
+        productStats[productId].netProfit += (totalPrice - itemCost);
       }
 
     }
@@ -308,12 +312,12 @@ const reportService = {
 
     const totalExpenses = purchaseHistoryList.reduce((acc, curr) => acc + Number(curr.paidAmount || 0), 0);
     const totalOtherExpenses = expensesList.reduce((acc, curr) => acc + Number(curr.amount), 0);
-    
+
     const allUnpaidPurchases = await prisma.purchaseHistory.findMany({
       where: { paymentType: 'DEBT', isPaid: false }
     });
     const totalSupplierDebt = allUnpaidPurchases.reduce((acc, curr) => acc + Number(curr.debtAmount || 0), 0);
-    
+
     const netProfit = totalSales - totalCOGS - totalOtherExpenses;
     const profitPercentage = totalSales > 0 ? (netProfit / totalSales) * 100 : 0;
 

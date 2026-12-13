@@ -177,6 +177,21 @@ const storeService = {
             product: true,
           },
         },
+        returns: {
+          include: {
+            items: {
+              include: {
+                product: true,
+              },
+            },
+            createdBy: {
+              select: { id: true, name: true, username: true },
+            },
+          },
+          orderBy: {
+            createdAt: 'desc',
+          },
+        },
         createdBy: {
           select: { id: true, name: true, username: true, role: true }
         }

@@ -1,5 +1,5 @@
 const orderService = require('../services/orderService');
-const { createOrderSchema } = require('../validations/orderValidation');
+const { createOrderSchema, returnOrderSchema } = require('../validations/orderValidation');
 const catchAsync = require('../utils/catchAsync');
 
 const orderController = {
@@ -17,6 +17,18 @@ const orderController = {
       data: {
         order,
       },
+    });
+  }),
+
+  returnOrder: catchAsync(async (req, res, next) => {
+    const validatedData = returnOrderSchema.parse(req.body);
+    const userId = req.user ? req.user.id : null;
+
+    const result = await orderService.returnOrder(req.params.id, validatedData, userId);
+
+    res.status(200).json({
+      status: 'success',
+      data: result,
     });
   }),
 };

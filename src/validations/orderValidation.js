@@ -22,6 +22,21 @@ const createOrderSchema = z.object({
   items: z.array(orderItemSchema).min(1, 'Order must contain at least one item'),
 });
 
+const returnItemSchema = z.object({
+  orderItemId: z.string({
+    required_error: 'Order item ID is required',
+  }).uuid('Invalid order item ID format (must be UUID)'),
+  quantity: z.number({
+    required_error: 'Quantity is required',
+  }).int('Quantity must be an integer').positive('Quantity must be positive'),
+});
+
+const returnOrderSchema = z.object({
+  reason: z.string().trim().max(500).optional().default("Mijoz qaytardi"),
+  items: z.array(returnItemSchema).min(1, 'Kamida bitta mahsulot tanlanishi kerak'),
+});
+
 module.exports = {
   createOrderSchema,
+  returnOrderSchema,
 };

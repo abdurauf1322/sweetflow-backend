@@ -7,5 +7,6 @@ const router = express.Router();
 router.use(protect);
 
 router.post('/', orderController.createOrder);
+router.post('/:id/return', orderController.returnOrder);
 
 module.exports = router;

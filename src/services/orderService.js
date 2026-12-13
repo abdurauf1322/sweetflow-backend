@@ -189,6 +189,224 @@ const orderService = {
       throw error;
     }
   },
+
+  async returnOrder(orderId, returnInput, userId = null) {
+    const { items, reason } = returnInput;
+    const balanceService = require('./balanceService');
+
+    const result = await prisma.$transaction(async (tx) => {
+      // 1. Fetch order with items, products and store
+      const order = await tx.supplyOrder.findUnique({
+        where: { id: orderId },
+        include: {
+          items: {
+            include: { product: true },
+          },
+          store: true,
+        },
+      });
+
+      if (!order) {
+        throw new AppError(`Buyurtma topilmadi (ID: ${orderId})`, 404);
+      }
+
+      if (order.status === 'CANCELLED' || order.status === 'RETURNED') {
+        throw new AppError("Ushbu buyurtma allaqachon bekor qilingan yoki to'liq qaytarilgan", 400);
+      }
+
+      // 2. Validate return items and quantities
+      const orderItemMap = new Map(order.items.map((item) => [item.id, item]));
+      const requestedQtyByItemId = new Map();
+
+      for (const reqItem of items) {
+        const orderItem = orderItemMap.get(reqItem.orderItemId);
+        if (!orderItem) {
+          throw new AppError(`Buyurtma tarkibida bunday mahsulot topilmadi (${reqItem.orderItemId})`, 400);
+        }
+        const prevRequested = requestedQtyByItemId.get(reqItem.orderItemId) || 0;
+        const totalRequestedForItem = prevRequested + Number(reqItem.quantity);
+        const alreadyReturned = Number(orderItem.returnedQuantity || 0);
+        const availableToReturn = Number(orderItem.quantity) - alreadyReturned;
+
+        if (totalRequestedForItem < 1 || totalRequestedForItem > availableToReturn) {
+          throw new AppError(
+            `'${orderItem.product?.name || 'Mahsulot'}' uchun qaytariladigan miqdor noto'g'ri. Qolgan miqdor: ${availableToReturn}`,
+            400
+          );
+        }
+
+        requestedQtyByItemId.set(reqItem.orderItemId, totalRequestedForItem);
+      }
+
+      // 3. Calculate proportional discount and return totals
+      const rawSubtotal = Number(order.subtotal || 0);
+      const orderSubtotal = rawSubtotal > 0
+        ? rawSubtotal
+        : order.items.reduce((sum, i) => sum + Number(i.totalPrice || 0), 0);
+      const orderDiscount = Number(order.discountAmount || 0);
+      const discountRatio = orderSubtotal > 0 ? Math.min(1, orderDiscount / orderSubtotal) : 0;
+
+      const allItemsFullyReturned = order.items.every((item) => {
+        const reqQty = requestedQtyByItemId.get(item.id) || 0;
+        const alreadyReturned = Number(item.returnedQuantity || 0);
+        return (alreadyReturned + reqQty) >= Number(item.quantity);
+      });
+
+      const processedReturnItems = [];
+      let calculatedReturnSum = 0;
+
+      for (const [orderItemId, returnQty] of requestedQtyByItemId.entries()) {
+        const orderItem = orderItemMap.get(orderItemId);
+        const unitPrice = Number(orderItem.price || 0);
+        const grossReturn = unitPrice * returnQty;
+        const netReturn = Math.round(grossReturn * (1 - discountRatio));
+        const qtyInBox = Number(orderItem.product?.quantityInBox || 1);
+        const piecesToReturn = orderItem.unitType === 'BOX' ? returnQty * qtyInBox : returnQty;
+
+        calculatedReturnSum += netReturn;
+
+        processedReturnItems.push({
+          supplyOrderItemId: orderItem.id,
+          productId: orderItem.productId,
+          product: orderItem.product,
+          quantity: returnQty,
+          unitType: orderItem.unitType,
+          unitPrice,
+          totalPrice: netReturn,
+          piecesToReturn,
+        });
+      }
+
+      const currentOrderTotal = Number(order.totalAmount || 0);
+      const totalReturnAmount = allItemsFullyReturned
+        ? currentOrderTotal
+        : Math.min(currentOrderTotal, calculatedReturnSum);
+
+      // 4. Debt reduction & Cash refund logic
+      const currentOrderDebt = Number(order.debtAmount || 0);
+      const currentStoreDebt = Number(order.store?.currentDebt || 0);
+
+      const debtReduced = Math.min(totalReturnAmount, currentOrderDebt);
+      const storeDebtReduced = Math.min(debtReduced, currentStoreDebt);
+      const cashRefunded = Math.max(0, totalReturnAmount - debtReduced);
+
+      if (cashRefunded > 0) {
+        const existingBalance = await tx.systemBalance.findFirst();
+        const currentBalance = Number(existingBalance?.balance || 0);
+        if (currentBalance < cashRefunded) {
+          throw new AppError(
+            `Kassada qaytarish uchun yetarli mablag' yo'q! Kerakli: ${cashRefunded.toLocaleString()} so'm, Kassada: ${currentBalance.toLocaleString()} so'm`,
+            400
+          );
+        }
+
+        await balanceService.updateBalance(-cashRefunded, tx);
+
+        await tx.paymentHistory.create({
+          data: {
+            storeId: order.storeId,
+            amount: -cashRefunded,
+            type: 'RETURN_REFUND',
+            paymentMethod: 'CASH',
+            note: `Vozvrat uchun naqd qaytarildi (#${order.id.slice(0, 8)})${reason ? `: ${reason}` : ''}`,
+          },
+        });
+      }
+
+      // 5. Update SupplyOrderItem returnedQuantity and Product stockCount
+      for (const rItem of processedReturnItems) {
+        await tx.supplyOrderItem.update({
+          where: { id: rItem.supplyOrderItemId },
+          data: {
+            returnedQuantity: {
+              increment: rItem.quantity,
+            },
+          },
+        });
+
+        const currentStock = Number(rItem.product?.stockCount || 0);
+        const minLimit = Number(rItem.product?.minStockLimit || 0);
+        const newStock = currentStock + rItem.piecesToReturn;
+
+        await tx.product.update({
+          where: { id: rItem.productId },
+          data: {
+            stockCount: {
+              increment: rItem.piecesToReturn,
+            },
+            ...(newStock > minLimit ? { isLowStockAlertSent: false } : {}),
+          },
+        });
+      }
+
+      // 6. Decrement Store debt
+      if (storeDebtReduced > 0) {
+        await tx.store.update({
+          where: { id: order.storeId },
+          data: {
+            currentDebt: {
+              decrement: storeDebtReduced,
+            },
+          },
+        });
+      }
+
+      // 7. Update SupplyOrder totals & status
+      const newTotalAmount = Math.max(0, currentOrderTotal - totalReturnAmount);
+      const newDebtAmount = Math.max(0, currentOrderDebt - debtReduced);
+      const newStatus = allItemsFullyReturned ? 'RETURNED' : 'PARTIALLY_RETURNED';
+
+      const updatedOrder = await tx.supplyOrder.update({
+        where: { id: order.id },
+        data: {
+          totalAmount: newTotalAmount,
+          debtAmount: newDebtAmount,
+          status: newStatus,
+        },
+        include: {
+          items: { include: { product: true } },
+          store: true,
+          returns: {
+            include: {
+              items: { include: { product: true } },
+              createdBy: { select: { id: true, name: true, username: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+      });
+
+      // 8. Create OrderReturn audit record
+      const orderReturn = await tx.orderReturn.create({
+        data: {
+          supplyOrderId: order.id,
+          storeId: order.storeId,
+          totalAmount: totalReturnAmount,
+          debtReduced,
+          cashRefunded,
+          reason: reason || "Mijoz qaytardi",
+          createdById: userId,
+          items: {
+            create: processedReturnItems.map((rItem) => ({
+              supplyOrderItemId: rItem.supplyOrderItemId,
+              productId: rItem.productId,
+              quantity: rItem.quantity,
+              unitType: rItem.unitType,
+              unitPrice: rItem.unitPrice,
+              totalPrice: rItem.totalPrice,
+            })),
+          },
+        },
+        include: {
+          items: { include: { product: true } },
+        },
+      });
+
+      return { order: updatedOrder, orderReturn };
+    }, { maxWait: 10000, timeout: 15000 });
+
+    return result;
+  },
 };
 
 module.exports = orderService;
