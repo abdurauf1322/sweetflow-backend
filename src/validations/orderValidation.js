@@ -19,6 +19,7 @@ const createOrderSchema = z.object({
   paidAmount: z.number().nonnegative('Paid amount cannot be negative').default(0),
   discountType: z.enum(['FIXED', 'PERCENT']).optional().default('FIXED'),
   discountValue: z.number().nonnegative('Discount value cannot be negative').optional().default(0),
+  idempotencyKey: z.string().max(128).optional(),
   items: z.array(orderItemSchema).min(1, 'Order must contain at least one item'),
 });
 

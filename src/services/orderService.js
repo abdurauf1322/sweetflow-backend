@@ -4,8 +4,66 @@ const productRepository = require('../repositories/productRepository');
 const orderRepository = require('../repositories/orderRepository');
 const AppError = require('../utils/AppError');
 
+// Idempotency / duplicate-submission guard (stores in-flight promises and recent results)
+const orderDedupeCache = new Map();
+const ORDER_DEDUPE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+const cleanupDedupeCache = () => {
+  const now = Date.now();
+  for (const [key, entry] of orderDedupeCache.entries()) {
+    if (now - entry.createdAt > ORDER_DEDUPE_TTL_MS) {
+      orderDedupeCache.delete(key);
+    }
+  }
+};
+
 const orderService = {
   async createOrder(orderInput, userId = null) {
+    cleanupDedupeCache();
+
+    const { idempotencyKey } = orderInput;
+    const itemsSig = (orderInput.items || [])
+      .map((i) => `${i.productId}:${i.unitType}:${i.quantity}`)
+      .sort()
+      .join('|');
+    const dedupeKey = idempotencyKey
+      ? `idem:${userId || 'anon'}:${idempotencyKey}`
+      : `sig:${userId || 'anon'}:${orderInput.storeId}:${orderInput.paidAmount || 0}:${orderInput.discountType || 'FIXED'}:${orderInput.discountValue || 0}:${itemsSig}`;
+
+    const existingEntry = orderDedupeCache.get(dedupeKey);
+    if (existingEntry) {
+      // For idempotencyKey, return cached/in-flight result within TTL;
+      // For signature fallback (no idempotencyKey), deduplicate concurrent or <5s identical bursts
+      if (idempotencyKey || existingEntry.inFlight || (Date.now() - existingEntry.createdAt < 5000)) {
+        if (existingEntry.result) return existingEntry.result;
+        if (existingEntry.promise) return existingEntry.promise;
+      }
+    }
+
+    const executionPromise = this._executeCreateOrder(orderInput, userId);
+    orderDedupeCache.set(dedupeKey, {
+      inFlight: true,
+      promise: executionPromise,
+      result: null,
+      createdAt: Date.now(),
+    });
+
+    try {
+      const result = await executionPromise;
+      orderDedupeCache.set(dedupeKey, {
+        inFlight: false,
+        promise: null,
+        result,
+        createdAt: Date.now(),
+      });
+      return result;
+    } catch (error) {
+      orderDedupeCache.delete(dedupeKey);
+      throw error;
+    }
+  },
+
+  async _executeCreateOrder(orderInput, userId = null) {
     try {
       const { storeId, items, discountType, discountValue } = orderInput;
       const paidAmount = Number(orderInput.paidAmount || 0);
